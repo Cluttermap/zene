@@ -24,6 +24,10 @@
   .field span { display:block; font-size:15px; color:var(--muted); margin:0 0 4px 2px; }
   .field input { width:100%; font-size:20px; padding:11px 12px; border-radius:10px; border:1px solid #cfc9bd; outline:none; background:#fff; }
   .field input:focus { border-color:var(--accent); }
+  .whole { display:flex; align-items:flex-start; gap:10px; margin:-2px 0 12px; padding:6px 4px; cursor:pointer; }
+  .whole input { width:24px; height:24px; margin:0; flex:none; accent-color:var(--accent); }
+  .whole b { font-weight:600; font-size:16px; }
+  .whole small { display:block; color:var(--muted); font-size:13px; margin-top:1px; }
   #status { color:var(--muted); margin:2px 4px 10px; font-size:16px; min-height:1.2em; }
   .crumb { display:flex; align-items:center; gap:8px; background:#e9e6df; border-radius:10px; padding:8px 10px; margin-bottom:12px; }
   .crumb .who { flex:1; font-weight:650; font-size:18px; }
@@ -90,6 +94,7 @@ let state = { gy: "", tab: "eloado", artist: null, cd: null };
 const q = { artist: "", cdTitle: "", song: "", track: "", dal: "" };   // beírt szövegek
 let artistRows = null, artistRowsKey = "", cdRows = null, cdKey = "";
 let seq = 0, pageAfter = null;
+const whole = {};   // mezőnként: csak teljes szó?
 
 // ---------- segédfüggvények ----------
 const esc = s => (s == null ? "" : String(s)).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -120,21 +125,21 @@ const numOr = x => { const n = parseInt(x, 10); return isNaN(n) ? 1e9 : n; };
 
 // Szavak elejére illeszt. Ékezettel írt szó csak pontos ékezettel talál,
 // ékezet nélkül írt szó ékezettől függetlenül.
-function matcher(text) {
+function matcher(text, full) {
   const toks = tokens(text).map(t => ({ t: lower(t), acc: hasAccent(t) }));
   if (!toks.length) return null;
   return s => {
     const words = tokens(s || "").map(lower);
     const plain = words.map(strip);
-    return toks.every(({ t, acc }) => (acc ? words : plain).some(w => w.startsWith(acc ? t : strip(t))));
+    return toks.every(({ t, acc }) => (acc ? words : plain).some(w => full ? w === (acc ? t : strip(t)) : w.startsWith(acc ? t : strip(t))));
   };
 }
 // FTS kifejezés: ékezet nélküli és ékezetes szavak külön indexben.
-function ftsMatch(text, minLen) {
+function ftsMatch(text, minLen, full) {
   const plain = [], accented = [];
   for (const t of tokens(text)) {
-    if (t.length < minLen && !/^\d$/.test(t)) continue;
-    (hasAccent(t) ? accented : plain).push('"' + t.replace(/"/g, '""') + '"*');
+    if (!full && t.length < minLen && !/^\d$/.test(t)) continue;
+    (hasAccent(t) ? accented : plain).push('"' + t.replace(/"/g, '""') + '"' + (full ? "" : "*"));
   }
   if (!plain.length && !accented.length) return null;
   return { plain: plain.join(" "), accented: accented.join(" ") };
@@ -162,6 +167,7 @@ async function init() {
     gySel.innerHTML = `<option value="">– Válassz adatbázist –</option>` +
       rows.map(r => `<option value="${esc(r.nev)}">${esc(r.nev)} (${r.cd_db} CD, ${r.dal_db} dal)</option>`).join("");
     gySel.disabled = false;
+    for (const k of ["artist", "cdTitle", "song", "dal", "track"]) whole[k] = store.get("whole_" + k) === "1";
     const saved = store.get("gy");
     if (saved && GY[saved]) { gySel.value = saved; state.gy = saved; }
     history.replaceState({ ...state }, "");
@@ -189,15 +195,19 @@ document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click
 }));
 
 // ---------- megjelenítés ----------
-function field(id, label, value, placeholder = "") {
+function field(id, label, value, placeholder = "", key = "") {
   return `<label class="field"><span>${label}</span><input id="${id}" type="search" value="${esc(value)}" placeholder="${esc(placeholder)}"
-    autocomplete="off" autocapitalize="off" spellcheck="false"></label>`;
+    autocomplete="off" autocapitalize="off" spellcheck="false"></label>` + (key ? `
+    <label class="whole"><input type="checkbox" id="w_${id}" ${whole[key] ? "checked" : ""}>
+      <span><b>Csak teljes szó</b><small>pl. a „fire” nem hozza a „firefly”-t</small></span></label>` : "");
 }
 function bind(id, key, fn, delay = 300) {
   const el = $(id); if (!el) return;
   let t = null;
   el.addEventListener("input", () => { q[key] = el.value; clearTimeout(t); t = setTimeout(fn, delay); });
   el.addEventListener("keydown", e => { if (e.key === "Enter") { clearTimeout(t); q[key] = el.value; fn(); el.blur(); } });
+  const cb = $("w_" + id);
+  if (cb) cb.addEventListener("change", () => { whole[key] = cb.checked; store.set("whole_" + key, cb.checked ? "1" : ""); fn(); });
 }
 
 function render() {
@@ -216,7 +226,7 @@ function render() {
 
 // 2. lépés: előadó választása listából
 function renderArtistPick() {
-  view.innerHTML = field("in_artist", "2. Előadó – kezdd el gépelni, a lista minden betűvel szűkül", q.artist, "pl. queen");
+  view.innerHTML = field("in_artist", "2. Előadó – kezdd el gépelni, a lista minden betűvel szűkül", q.artist, "pl. queen", "artist");
   bind("in_artist", "artist", () => loadArtists(false), 250);
   loadArtists(false);
   const el = $("in_artist"); if (el && !q.artist) el.focus();
@@ -224,7 +234,7 @@ function renderArtistPick() {
 async function loadArtists(append) {
   const my = ++seq, g = GY[state.gy];
   if (!append) pageAfter = g.el_min - 1;
-  const m = ftsMatch(q.artist, 1);
+  const m = ftsMatch(q.artist, 1, whole.artist);
   try {
     let rows, total = null;
     if (!m) {
@@ -262,8 +272,8 @@ async function getArtistRows() {
 function renderArtist() {
   view.innerHTML = `<div class="crumb"><span class="who"><small>Előadó</small>${esc(state.artist)}</span>
       <button class="btn light" data-act="other-artist">Másik előadó</button></div>
-    ${field("in_cd", "3. Lemez címe – üresen hagyva az összes lemeze", q.cdTitle)}
-    ${field("in_song", "4. Szám címe – üresen hagyva a lemezek listája", q.song)}`;
+    ${field("in_cd", "3. Lemez címe – üresen hagyva az összes lemeze", q.cdTitle, "", "cdTitle")}
+    ${field("in_song", "4. Szám címe – üresen hagyva a lemezek listája", q.song, "", "song")}`;
   bind("in_cd", "cdTitle", showArtist, 200);
   bind("in_song", "song", showArtist, 200);
   statusEl.textContent = "Betöltés…";
@@ -273,7 +283,7 @@ async function showArtist() {
   const my = ++seq;
   const rows = await getArtistRows();
   if (my !== seq) return;
-  const mCd = matcher(q.cdTitle), mSong = matcher(q.song);
+  const mCd = matcher(q.cdTitle, whole.cdTitle), mSong = matcher(q.song, whole.song);
   let use = mCd ? rows.filter(r => mCd(r.cd_cim) || tokens(q.cdTitle).every(t => t === r.cd_sorszam)) : rows;
   if (mSong) {
     use = use.filter(r => mSong(r.cim));
@@ -296,14 +306,14 @@ async function showArtist() {
 
 // Dalcím szerinti keresés (előadó nélkül is)
 function renderDal() {
-  view.innerHTML = field("in_dal", "Szám címe – a kiválasztott adatbázis összes számában keres", q.dal, "pl. fire");
+  view.innerHTML = field("in_dal", "Szám címe – a kiválasztott adatbázis összes számában keres", q.dal, "pl. fire", "dal");
   bind("in_dal", "dal", () => loadDal(false), 350);
   if (q.dal) loadDal(false);
   else { statusEl.textContent = ""; $("in_dal").focus(); }
 }
 async function loadDal(append) {
   const my = ++seq, g = GY[state.gy];
-  const m = ftsMatch(q.dal, 2);
+  const m = ftsMatch(q.dal, 2, whole.dal);
   if (!m) { out.innerHTML = ""; statusEl.textContent = q.dal.trim() ? "Legalább 2 betűt írj be." : ""; return; }
   if (!append) { pageAfter = g.dal_min - 1; statusEl.textContent = "Keresés…"; }
   try {
@@ -364,12 +374,12 @@ async function renderCd() {
         ${total ? `<tr><td>Teljes játékidő</td><td>${fmtTotal(total)}</td></tr>` : ""}
       </table>
     </div>
-    ${field("in_track", "Szám címe – üresen hagyva a lemez összes száma", q.track)}`;
+    ${field("in_track", "Szám címe – üresen hagyva a lemez összes száma", q.track, "", "track")}`;
   bind("in_track", "track", showTracks, 150);
   showTracks();
 }
 function showTracks() {
-  const m = matcher(q.track);
+  const m = matcher(q.track, whole.track);
   const rows = m ? cdRows.filter(r => m(r.cim)) : cdRows;
   const artists = new Set(cdRows.map(r => r.eloado));
   const single = artists.size === 1;
