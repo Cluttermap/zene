@@ -159,8 +159,8 @@ async function init() {
   try {
     const base = new URL(".", location.href).href;
     worker = await createDbWorker(
-      [{ from: "inline", config: { serverMode: "chunked", urlPrefix: base + "db/zene.db.", serverChunkSize: 10485760,
-         databaseLengthBytes: DB_LENGTH, suffixLength: 3, requestChunkSize: 4096, cacheBust: DB_VERSION } }],
+      [{ from: "inline", config: { serverMode: "full", url: base + "db/zene-" + DB_VERSION + ".db",
+         fileLength: DB_LENGTH, requestChunkSize: 4096 } }],
       base + "lib/sqlite.worker.js", base + "lib/sql-wasm.wasm");
     const rows = await worker.db.query("SELECT * FROM gyujtemenyek ORDER BY nev");
     rows.forEach(r => GY[r.nev] = r);
