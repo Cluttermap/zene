@@ -89,7 +89,8 @@ async function init() {
   try {
     const base = new URL(".", location.href).href;
     worker = await createDbWorker(
-      [{ from: "inline", config: { serverMode: "full", url: base + "zene.db?v=" + DB_VERSION, requestChunkSize: 4096 } }],
+      [{ from: "inline", config: { serverMode: "chunked", urlPrefix: base + "db/zene.db.", serverChunkSize: 10485760,
+         databaseLengthBytes: 54534144, suffixLength: 3, requestChunkSize: 4096, cacheBust: DB_VERSION } }],
       base + "lib/sqlite.worker.js",
       base + "lib/sql-wasm.wasm"
     );
