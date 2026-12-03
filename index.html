@@ -155,16 +155,31 @@ const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { ret
                 set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
 
 // ---------- indulás ----------
-async function init() {
-  try {
-    const base = new URL(".", location.href).href;
-    worker = await createDbWorker(
+// Adatbázis-kapcsolat létrehozása. Ha egy lekérdezés sérült adatot kap (pl. a GitHub frissítése közben),
+// a kapcsolatot újraépítjük, és a lekérdezést egyszer megismételjük, hogy ne kelljen újratölteni az oldalt.
+function openDb() {
+  const base = new URL(".", location.href).href;
+  return createDbWorker(
       // Darabolt mód EGYETLEN darabbal: így a könyvtár elfogadja a megadott fájlméretet
       // (a GitHub Pages HEAD válaszából nem derül ki), és nincs darabhatáron átnyúló olvasás.
       [{ from: "inline", config: { serverMode: "chunked", urlPrefix: base + "db/zene-" + DB_VERSION + ".db.",
          serverChunkSize: 1073741824, databaseLengthBytes: DB_LENGTH, suffixLength: 1, requestChunkSize: 4096 } }],
       base + "lib/sqlite.worker.js", base + "lib/sql-wasm.wasm");
-    const rows = await worker.db.query("SELECT * FROM gyujtemenyek ORDER BY nev");
+}
+async function dbq(sql, args) {
+  try { return await worker.db.query(sql, args); }
+  catch (e) {
+    // A lekérdezések rögzítettek, a beírt szöveg paraméterként megy, így bármely hiba sérült olvasásra utal.
+    console.warn("Adatbázis-kapcsolat újraépítése:", e.message);
+    try { worker.worker && worker.worker.terminate && worker.worker.terminate(); } catch (_) {}
+    worker = await openDb();
+    return await worker.db.query(sql, args);
+  }
+}
+async function init() {
+  try {
+    worker = await openDb();
+    const rows = await dbq("SELECT * FROM gyujtemenyek ORDER BY nev");
     rows.forEach(r => GY[r.nev] = r);
     gySel.innerHTML = `<option value="">– Válassz adatbázist –</option>` +
       rows.map(r => `<option value="${esc(r.nev)}">${esc(r.nev)} (${r.cd_db} CD, ${r.dal_db} dal)</option>`).join("");
@@ -240,14 +255,14 @@ async function loadArtists(append) {
   try {
     let rows, total = null;
     if (!m) {
-      rows = await worker.db.query(`SELECT * FROM eloadok WHERE id > ? AND id <= ? ORDER BY id LIMIT ${PAGE + 1}`, [pageAfter, g.el_max]);
+      rows = await dbq(`SELECT * FROM eloadok WHERE id > ? AND id <= ? ORDER BY id LIMIT ${PAGE + 1}`, [pageAfter, g.el_max]);
       total = g.el_db;
     } else {
       const f = ftsFrom(m, "eloadok", "eloadok", pageAfter + 1, g.el_max);
-      rows = await worker.db.query(`SELECT d.* ${f.sql} ORDER BY f.rowid LIMIT ${PAGE + 1}`, f.args);
+      rows = await dbq(`SELECT d.* ${f.sql} ORDER BY f.rowid LIMIT ${PAGE + 1}`, f.args);
       if (!append) {
         const c = ftsFrom(m, "eloadok", "eloadok", g.el_min, g.el_max);
-        total = (await worker.db.query(`SELECT count(*) AS n ${c.sql}`, c.args))[0].n;
+        total = (await dbq(`SELECT count(*) AS n ${c.sql}`, c.args))[0].n;
       }
     }
     if (my !== seq) return;
@@ -266,7 +281,7 @@ async function loadArtists(append) {
 async function getArtistRows() {
   const key = state.gy + "\u0001" + state.artist;
   if (artistRowsKey !== key) {
-    artistRows = await worker.db.query("SELECT * FROM dalok WHERE gyujtemeny = ? AND eloado = ? ORDER BY id", [state.gy, state.artist]);
+    artistRows = await dbq("SELECT * FROM dalok WHERE gyujtemeny = ? AND eloado = ? ORDER BY id", [state.gy, state.artist]);
     artistRowsKey = key;
   }
   return artistRows;
@@ -320,11 +335,11 @@ async function loadDal(append) {
   if (!append) { pageAfter = g.dal_min - 1; statusEl.textContent = "Keresés…"; }
   try {
     const f = ftsFrom(m, "dalok", "dalok", pageAfter + 1, g.dal_max);
-    let rows = await worker.db.query(`SELECT d.* ${f.sql} ORDER BY f.rowid LIMIT ${PAGE + 1}`, f.args);
+    let rows = await dbq(`SELECT d.* ${f.sql} ORDER BY f.rowid LIMIT ${PAGE + 1}`, f.args);
     let total = null;
     if (!append) {
       const c = ftsFrom(m, "dalok", "dalok", g.dal_min, g.dal_max);
-      total = (await worker.db.query(`SELECT count(*) AS n ${c.sql}`, c.args))[0].n;
+      total = (await dbq(`SELECT count(*) AS n ${c.sql}`, c.args))[0].n;
     }
     if (my !== seq) return;
     const more = rows.length > PAGE; rows = rows.slice(0, PAGE);
@@ -352,7 +367,7 @@ async function renderCd() {
   view.innerHTML = ""; statusEl.textContent = "Betöltés…";
   const key = state.gy + "\u0001" + state.cd;
   if (cdKey !== key) {
-    cdRows = await worker.db.query("SELECT * FROM dalok WHERE gyujtemeny = ? AND cd_sorszam = ? ORDER BY CAST(track AS INTEGER), id", [state.gy, state.cd]);
+    cdRows = await dbq("SELECT * FROM dalok WHERE gyujtemeny = ? AND cd_sorszam = ? ORDER BY CAST(track AS INTEGER), id", [state.gy, state.cd]);
     cdKey = key; q.track = "";
   }
   const rows = cdRows, first = rows[0] || {};
