@@ -159,8 +159,10 @@ async function init() {
   try {
     const base = new URL(".", location.href).href;
     worker = await createDbWorker(
-      [{ from: "inline", config: { serverMode: "full", url: base + "db/zene-" + DB_VERSION + ".db",
-         fileLength: DB_LENGTH, requestChunkSize: 4096 } }],
+      // Darabolt mód EGYETLEN darabbal: így a könyvtár elfogadja a megadott fájlméretet
+      // (a GitHub Pages HEAD válaszából nem derül ki), és nincs darabhatáron átnyúló olvasás.
+      [{ from: "inline", config: { serverMode: "chunked", urlPrefix: base + "db/zene-" + DB_VERSION + ".db.",
+         serverChunkSize: 1073741824, databaseLengthBytes: DB_LENGTH, suffixLength: 1, requestChunkSize: 4096 } }],
       base + "lib/sqlite.worker.js", base + "lib/sql-wasm.wasm");
     const rows = await worker.db.query("SELECT * FROM gyujtemenyek ORDER BY nev");
     rows.forEach(r => GY[r.nev] = r);
